@@ -1,7 +1,9 @@
-import random
-from datetime import datetime
+import secrets
+from datetime import datetime, timezone
 
-from app.services.validator import detect_brand
+from app.services.validator import detect_brand, is_ascii_digits
+
+_rng = secrets.SystemRandom()
 
 
 BRAND_PREFIXES = {
@@ -40,10 +42,10 @@ def _luhn_check_digit(base_number: str) -> str:
 
 
 def _generate_number(brand: str) -> str:
-	prefix = random.choice(BRAND_PREFIXES[brand])
+	prefix = _rng.choice(BRAND_PREFIXES[brand])
 	length = BRAND_LENGTH[brand]
 	remaining = length - len(prefix) - 1
-	body = "".join(str(random.randint(0, 9)) for _ in range(remaining))
+	body = "".join(str(_rng.randint(0, 9)) for _ in range(remaining))
 	partial = f"{prefix}{body}"
 	return f"{partial}{_luhn_check_digit(partial)}"
 
@@ -52,15 +54,15 @@ def _generate_number_from_prefix(prefix: str, length: int) -> str:
 	remaining = length - len(prefix) - 1
 	if remaining < 0:
 		raise ValueError("BIN/prefix is too long for selected brand length")
-	body = "".join(str(random.randint(0, 9)) for _ in range(remaining))
+	body = "".join(str(_rng.randint(0, 9)) for _ in range(remaining))
 	partial = f"{prefix}{body}"
 	return f"{partial}{_luhn_check_digit(partial)}"
 
 
 def _generate_expiry() -> tuple[int, int]:
-	now = datetime.now()
-	year = random.randint(now.year, now.year + 6)
-	month = random.randint(1, 12)
+	now = datetime.now(timezone.utc)
+	year = _rng.randint(now.year, now.year + 6)
+	month = _rng.randint(1, 12)
 	if year == now.year and month < now.month:
 		month = now.month
 	return month, year
@@ -68,15 +70,15 @@ def _generate_expiry() -> tuple[int, int]:
 
 def _generate_cvv(brand: str) -> str:
 	length = 4 if brand == "amex" else 3
-	return "".join(str(random.randint(0, 9)) for _ in range(length))
+	return "".join(str(_rng.randint(0, 9)) for _ in range(length))
 
 
 def _resolve_brand(brand: str, bin_prefix: str | None) -> str:
 	if not bin_prefix:
-		return random.choice(list(BRAND_PREFIXES.keys())) if brand == "random" else brand
+		return _rng.choice(list(BRAND_PREFIXES.keys())) if brand == "random" else brand
 	detected = detect_brand(bin_prefix)
 	if detected == "unknown":
-		return random.choice(list(BRAND_PREFIXES.keys())) if brand == "random" else brand
+		return _rng.choice(list(BRAND_PREFIXES.keys())) if brand == "random" else brand
 	if brand != "random" and detected != brand:
 		raise ValueError(f"Provided BIN is not compatible with selected brand '{brand}'")
 	return detected
@@ -85,7 +87,7 @@ def _resolve_brand(brand: str, bin_prefix: str | None) -> str:
 def _resolve_cvv(brand: str, cvv: str | None) -> str:
 	if cvv is None or cvv == "":
 		return _generate_cvv(brand)
-	if not cvv.isdigit():
+	if not is_ascii_digits(cvv):
 		raise ValueError("CVV must contain only digits")
 	expected = 4 if brand == "amex" else 3
 	if len(cvv) != expected:
@@ -100,7 +102,7 @@ def _resolve_expiry(exp_month: int | None, exp_year: int | None) -> tuple[int, i
 		raise ValueError("exp_month and exp_year must be provided together")
 	if not 1 <= exp_month <= 12:
 		raise ValueError("exp_month must be between 1 and 12")
-	now = datetime.now()
+	now = datetime.now(timezone.utc)
 	if exp_year < now.year or (exp_year == now.year and exp_month < now.month):
 		raise ValueError("Provided expiry date is in the past")
 	return exp_month, exp_year
@@ -116,7 +118,7 @@ def generate_cards(
 	cvv: str | None = None,
 ) -> list[dict]:
 	if bin_prefix is not None:
-		if not bin_prefix.isdigit():
+		if not is_ascii_digits(bin_prefix):
 			raise ValueError("BIN must contain only digits")
 		if len(bin_prefix) < 6 or len(bin_prefix) > 12:
 			raise ValueError("BIN length must be between 6 and 12 digits")

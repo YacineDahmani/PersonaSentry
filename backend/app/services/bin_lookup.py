@@ -1,18 +1,19 @@
+import asyncio
 import os
 from typing import Any
 
 import httpx
 
 from app.database import get_cached_bin, set_cached_bin
+from app.services.validator import is_ascii_digits
 
 
 HANDYAPI_URL = "https://data.handyapi.com/bin"
-HANDYAPI_KEY = os.getenv("HANDYAPI_SECRET_KEY", "")
+_LOOKUP_SEMAPHORE = asyncio.Semaphore(10)
 
 
 def _format_bin_payload(data: dict[str, Any]) -> dict[str, Any]:
-	"""Map HandyAPI response fields to our internal format."""
-	country_obj = data.get("Country") or {}
+	country_obj = data.get("Country") if isinstance(data.get("Country"), dict) else {}
 	return {
 		"scheme": (data.get("Scheme") or "").lower() or None,
 		"brand": (data.get("Scheme") or "").lower() or None,
@@ -21,12 +22,11 @@ def _format_bin_payload(data: dict[str, Any]) -> dict[str, Any]:
 		"bank": data.get("Issuer"),
 		"tier": data.get("CardTier"),
 		"luhn": data.get("Luhn"),
-		"raw": data,
 	}
 
 
 async def lookup_bin(bin_number: str) -> dict[str, Any] | None:
-	if len(bin_number) < 6 or not bin_number.isdigit():
+	if len(bin_number) != 6 or not is_ascii_digits(bin_number):
 		return None
 
 	cached = get_cached_bin(bin_number)
@@ -34,20 +34,25 @@ async def lookup_bin(bin_number: str) -> dict[str, Any] | None:
 		return cached
 
 	url = f"{HANDYAPI_URL}/{bin_number}"
-	headers = {"x-api-key": HANDYAPI_KEY}
+	api_key = os.getenv("HANDYAPI_SECRET_KEY", "").strip()
+	headers = {"x-api-key": api_key} if api_key else {}
 
 	try:
-		async with httpx.AsyncClient(timeout=8.0) as client:
-			response = await client.get(url, headers=headers)
+		async with _LOOKUP_SEMAPHORE:
+			async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+				response = await client.get(url, headers=headers)
 	except httpx.HTTPError:
 		return None
 
 	if response.status_code != 200:
 		return None
 
-	payload = response.json()
+	try:
+		payload = response.json()
+	except (ValueError, TypeError):
+		return None
 
-	if payload.get("Status") != "SUCCESS":
+	if not isinstance(payload, dict) or payload.get("Status") != "SUCCESS":
 		return None
 
 	data = _format_bin_payload(payload)

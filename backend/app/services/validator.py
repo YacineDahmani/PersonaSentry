@@ -1,8 +1,12 @@
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def is_ascii_digits(value: str) -> bool:
+	return bool(value) and value.isascii() and value.isdigit()
 
 
 def sanitize_number(number: str) -> str:
-	return "".join(ch for ch in number if ch.isdigit())
+	return "".join(ch for ch in number if ch.isascii() and ch.isdigit())
 
 
 BRAND_LENGTHS: dict[str, set[int]] = {
@@ -17,7 +21,7 @@ BRAND_LENGTHS: dict[str, set[int]] = {
 
 
 def _prefix_in_range(number: str, length: int, start: int, end: int) -> bool:
-	if len(number) < length or not number[:length].isdigit():
+	if len(number) < length or not is_ascii_digits(number[:length]):
 		return False
 	value = int(number[:length])
 	return start <= value <= end
@@ -42,7 +46,7 @@ def detect_brand(number: str) -> str:
 
 
 def is_valid_luhn(number: str) -> bool:
-	if not number or not number.isdigit():
+	if not is_ascii_digits(number):
 		return False
 	total = 0
 	parity = len(number) % 2
@@ -57,7 +61,7 @@ def is_valid_luhn(number: str) -> bool:
 
 
 def is_valid_brand_length(number: str, brand: str) -> bool:
-	if not number.isdigit():
+	if not is_ascii_digits(number):
 		return False
 	if brand == "unknown":
 		return 12 <= len(number) <= 19
@@ -68,7 +72,7 @@ def is_valid_brand_length(number: str, brand: str) -> bool:
 
 
 def is_valid_expiry(exp_month: int, exp_year: int) -> bool:
-	now = datetime.now()
+	now = datetime.now(timezone.utc)
 	if not 1 <= exp_month <= 12:
 		return False
 	if exp_year < now.year:
@@ -79,7 +83,7 @@ def is_valid_expiry(exp_month: int, exp_year: int) -> bool:
 
 
 def is_valid_cvv(cvv: str, brand: str) -> bool:
-	if not cvv.isdigit():
+	if not is_ascii_digits(cvv):
 		return False
 	if brand == "amex":
 		return len(cvv) == 4
