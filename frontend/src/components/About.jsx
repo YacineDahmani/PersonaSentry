@@ -36,7 +36,7 @@ export const About = () => {
             <a 
               href="https://github.com/YacineDahmani" 
               target="_blank" 
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="text-accent hover:text-primary transition-colors underline decoration-dim hover:decoration-primary"
             >
               https://github.com/YacineDahmani

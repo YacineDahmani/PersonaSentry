@@ -66,6 +66,7 @@ export function useValidate() {
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
+      const MAX_LINE_BUFFER_CHARS = 64 * 1024;
       let buffer = '';
       const collected = [];
 
@@ -74,6 +75,11 @@ export function useValidate() {
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_LINE_BUFFER_CHARS) {
+          await reader.cancel();
+          throw new Error('Response stream exceeded safe buffer limit.');
+        }
+
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
 
@@ -81,18 +87,26 @@ export function useValidate() {
           const payload = line.trim();
           if (!payload) continue;
 
-          const item = JSON.parse(payload);
-          collected.push(item);
-          setResults((prev) => [...prev, item]);
+          try {
+            const item = JSON.parse(payload);
+            collected.push(item);
+            setResults((prev) => [...prev, item]);
+          } catch {
+            // Skip malformed NDJSON frames instead of aborting the whole batch
+          }
         }
       }
 
       buffer += decoder.decode();
       const tail = buffer.trim();
       if (tail) {
-        const item = JSON.parse(tail);
-        collected.push(item);
-        setResults((prev) => [...prev, item]);
+        try {
+          const item = JSON.parse(tail);
+          collected.push(item);
+          setResults((prev) => [...prev, item]);
+        } catch {
+          // Ignore trailing malformed NDJSON frame
+        }
       }
 
       return collected;

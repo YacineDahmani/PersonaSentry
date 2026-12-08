@@ -14,10 +14,19 @@ function formatExp(month, year) {
   return `${m}/${y}`;
 }
 
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
 function cardsToCSV(cards) {
   const header = 'number,exp_month,exp_year,cvv,brand,type';
-  const rows = cards.map(
-    (c) => `${c.number},${c.exp_month},${c.exp_year},${c.cvv},${c.brand},${c.type}`
+  const rows = cards.map((c) =>
+    [c.number, c.exp_month, c.exp_year, c.cvv, c.brand, c.type].map(escapeCsvCell).join(',')
   );
   return [header, ...rows].join('\n');
 }
@@ -119,13 +128,17 @@ export const GeneratorModule = () => {
     await generate(safeCount, brand, cardType, payload);
   }
 
-  function handleCopyAll() {
+  async function handleCopyAll() {
     if (cards.length === 0) return;
     const text = cards
       .map((c) => `${formatCardNumber(c.number)} | ${formatExp(c.exp_month, c.exp_year)} | ${c.cvv}`)
       .join('\n');
-    navigator.clipboard.writeText(text);
-    success('Card batch copied', `${cards.length} cards copied to clipboard`);
+    try {
+      await navigator.clipboard.writeText(text);
+      success('Card batch copied', `${cards.length} cards copied to clipboard`);
+    } catch {
+      notifyError('Clipboard unavailable', 'Could not write to clipboard in this browser context.');
+    }
   }
 
   function handleDownloadCSV() {

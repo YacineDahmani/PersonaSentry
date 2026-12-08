@@ -5,6 +5,9 @@ import { Card } from './ui/Card';
 import { useValidate } from '../hooks/useValidate';
 import { useToast } from './ui/RetroToast';
 
+const MAX_IMPORT_FILE_BYTES = 1024 * 1024;
+const MAX_CARDS_PER_SCAN = 500;
+
 function parseCardLines(text) {
   return text
     .split('\n')
@@ -127,8 +130,12 @@ export const ValidatorModule = () => {
 
   async function copyCard(result) {
     const cardLine = `${formatNumber(result.number)} | ${formatExpiry(result.exp_month, result.exp_year)} | ${result.cvv}`;
-    await navigator.clipboard.writeText(cardLine);
-    success('Card copied', 'Card line copied to clipboard');
+    try {
+      await navigator.clipboard.writeText(cardLine);
+      success('Card copied', 'Card line copied to clipboard');
+    } catch {
+      notifyError('Clipboard unavailable', 'Could not write to clipboard in this browser context.');
+    }
   }
 
   async function processFile(file) {
@@ -136,6 +143,11 @@ export const ValidatorModule = () => {
     const extension = file.name.split('.').pop()?.toLowerCase();
     if (!extension || !allowedExt.includes(extension)) {
       notifyError('Unsupported file type', 'Please use a .txt or .csv file.');
+      return;
+    }
+
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      notifyError('File too large', 'Maximum supported file size is 1 MB.');
       return;
     }
 
@@ -147,8 +159,13 @@ export const ValidatorModule = () => {
       return;
     }
 
-    setInput(cardsToInputText(parsed));
-    success('Card list imported', `${parsed.length} rows loaded from ${file.name}`);
+    const capped = parsed.slice(0, MAX_CARDS_PER_SCAN);
+    setInput(cardsToInputText(capped));
+    if (parsed.length > MAX_CARDS_PER_SCAN) {
+      info('Card list truncated', `Loaded first ${MAX_CARDS_PER_SCAN} of ${parsed.length} rows from ${file.name}`);
+    } else {
+      success('Card list imported', `${capped.length} rows loaded from ${file.name}`);
+    }
   }
 
   async function handleFileInputChange(e) {
@@ -191,6 +208,10 @@ export const ValidatorModule = () => {
     const cards = parseCardLines(input);
     if (cards.length === 0) {
       info('No valid cards found', 'Use format: number | MM/YY | CVV');
+      return;
+    }
+    if (cards.length > MAX_CARDS_PER_SCAN) {
+      notifyError('Batch limit exceeded', `Maximum ${MAX_CARDS_PER_SCAN} cards per scan.`);
       return;
     }
     setScanTotal(cards.length);
