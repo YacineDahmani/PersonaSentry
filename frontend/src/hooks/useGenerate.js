@@ -63,5 +63,9 @@ export function useGenerate() {
     setError(null);
   }
 
-  return { cards, loading, error, generate, clearCards };
+  function restoreCards(previousCards) {
+    setCards(previousCards);
+  }
+
+  return { cards, loading, error, generate, clearCards, restoreCards };
 }

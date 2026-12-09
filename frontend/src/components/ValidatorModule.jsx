@@ -1,5 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { CreditCardIcon, ExclamationTriangleIcon, ShieldCheckIcon } from '@heroicons/react/24/outline';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  CheckIcon,
+  ClipboardDocumentIcon,
+  CreditCardIcon,
+  ExclamationTriangleIcon,
+  ShieldCheckIcon,
+} from '@heroicons/react/24/outline';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
 import { useValidate } from '../hooks/useValidate';
@@ -70,7 +76,10 @@ function parseCsvCards(text) {
 
 function cardsToInputText(cards) {
   return cards
-    .map((card) => `${card.number} | ${String(card.exp_month).padStart(2, '0')}/${String(card.exp_year).slice(-2)} | ${card.cvv}`)
+    .map(
+      (card) =>
+        `${card.number} | ${String(card.exp_month).padStart(2, '0')}/${String(card.exp_year).slice(-2)} | ${card.cvv}`
+    )
     .join('\n');
 }
 
@@ -82,60 +91,173 @@ function formatExpiry(month, year) {
   return `${String(month).padStart(2, '0')}/${String(year).slice(-2)}`;
 }
 
-function brandIcon(brand) {
-  if (brand === 'amex') return <ShieldCheckIcon className="w-5 h-5 text-gray-400" />;
-  return <CreditCardIcon className="w-5 h-5 text-gray-400" />;
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
 }
 
-export const ValidatorModule = () => {
+function classifyResult(result) {
+  const localValid = result.valid_luhn && result.valid_exp && result.valid_cvv;
+  const externalKnown = result.valid_external === true || result.valid_external === false;
+  const externalValid = result.valid_external === true;
+  const status = localValid && externalValid ? 'VALID' : localValid && !externalKnown ? 'UNKNOWN' : 'INVALID';
+
+  const errors = [];
+  if (!result.valid_luhn) errors.push('LUHN_FAIL');
+  if (!result.valid_exp) errors.push('EXP_INVALID');
+  if (!result.valid_cvv) errors.push('CVV_INVALID');
+  if (result.valid_external === false) errors.push('EXTERNAL_FAIL');
+  if (localValid && !externalKnown) errors.push('EXTERNAL_UNAVAILABLE');
+
+  return { status, errors };
+}
+
+function resultsToCSV(results) {
+  const header = 'number,exp_month,exp_year,cvv,brand,status,errors,bin_bank,bin_country';
+  const rows = results.map((r) => {
+    const { status, errors } = classifyResult(r);
+    return [
+      r.number,
+      r.exp_month,
+      r.exp_year,
+      r.cvv,
+      r.brand,
+      status,
+      errors.join(';'),
+      r.bin?.bank || '',
+      r.bin?.country || '',
+    ]
+      .map(escapeCsvCell)
+      .join(',');
+  });
+  return [header, ...rows].join('\n');
+}
+
+function brandIcon(brand) {
+  if (brand === 'amex') return <ShieldCheckIcon className="w-5 h-5 text-muted" aria-hidden="true" />;
+  return <CreditCardIcon className="w-5 h-5 text-muted" aria-hidden="true" />;
+}
+
+export const ValidatorModule = ({ incomingSeed }) => {
   const [input, setInput] = useState('');
   const [isDragOver, setIsDragOver] = useState(false);
   const [scanTotal, setScanTotal] = useState(0);
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [copiedIdx, setCopiedIdx] = useState(null);
   const fileInputRef = useRef(null);
-  const { results, loading, error, validate, clearResults } = useValidate();
+  const lastSeedIdRef = useRef(null);
+  const scanActiveRef = useRef(false);
+
+  const { results, loading, error, validate, clearResults, restoreResults } = useValidate();
   const { success, error: notifyError, info } = useToast();
+  const textareaId = useId();
+
+  useEffect(() => {
+    if (!incomingSeed || incomingSeed.id === lastSeedIdRef.current) return;
+    lastSeedIdRef.current = incomingSeed.id;
+    setInput(incomingSeed.text);
+    clearResults();
+    setScanTotal(0);
+    setStatusFilter('ALL');
+  }, [incomingSeed, clearResults]);
 
   useEffect(() => {
     if (!error) return;
     notifyError('Validation failed', typeof error === 'string' ? error : JSON.stringify(error));
-  }, [error]);
+  }, [error, notifyError]);
 
   useEffect(() => {
-    if (loading) return;
-    
-    if (scanTotal > 0 && results.length === 0 && !error) {
-      info('Validation complete', 'The server returned zero valid results.');
+    if (loading) {
+      scanActiveRef.current = true;
       return;
     }
-    
+    if (!scanActiveRef.current) return;
+    scanActiveRef.current = false;
+
+    if (scanTotal > 0 && results.length === 0 && !error) {
+      info('Validation complete', 'The server returned zero results.');
+      return;
+    }
     if (results.length === 0) return;
 
-    const validCount = results.filter(
-      (result) => result.valid_luhn && result.valid_exp && result.valid_cvv && result.valid_external === true
-    ).length;
-    const localOnlyCount = results.filter(
-      (result) =>
-        result.valid_luhn &&
-        result.valid_exp &&
-        result.valid_cvv &&
-        (result.valid_external === null || typeof result.valid_external === 'undefined')
-    ).length;
-    
-    if (results.length < scanTotal && !error) {
-      info('Partial Scan Complete', `${results.length}/${scanTotal} cards checked before stream ended.`);
-    } else {
-      success('Scan complete', `${validCount}/${results.length} cards passed all checks (${localOnlyCount} unknown)`);
-    }
-  }, [loading, results]);
+    const validCount = results.filter((r) => classifyResult(r).status === 'VALID').length;
+    const unknownCount = results.filter((r) => classifyResult(r).status === 'UNKNOWN').length;
 
-  async function copyCard(result) {
+    if (results.length < scanTotal && !error) {
+      info('Partial scan complete', `${results.length}/${scanTotal} cards checked before stream ended.`);
+    } else {
+      success('Validation complete', `${validCount}/${results.length} valid (${unknownCount} unknown)`);
+    }
+  }, [loading, results, scanTotal, error, info, success]);
+
+  const parsedStats = useMemo(() => {
+    const lines = input
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const parsed = parseCardLines(input);
+    return {
+      totalLines: lines.length,
+      parsedCards: parsed,
+      malformedCount: Math.max(0, lines.length - parsed.length),
+    };
+  }, [input]);
+
+  const countsByStatus = useMemo(() => {
+    const counts = { ALL: results.length, VALID: 0, UNKNOWN: 0, INVALID: 0 };
+    results.forEach((r) => {
+      const { status } = classifyResult(r);
+      counts[status] += 1;
+    });
+    return counts;
+  }, [results]);
+
+  const visibleResults = useMemo(() => {
+    if (statusFilter === 'ALL') return results;
+    return results.filter((r) => classifyResult(r).status === statusFilter);
+  }, [results, statusFilter]);
+
+  async function copyCard(result, idx) {
     const cardLine = `${formatNumber(result.number)} | ${formatExpiry(result.exp_month, result.exp_year)} | ${result.cvv}`;
     try {
       await navigator.clipboard.writeText(cardLine);
-      success('Card copied', 'Card line copied to clipboard');
+      setCopiedIdx(idx);
+      setTimeout(() => setCopiedIdx((cur) => (cur === idx ? null : cur)), 1500);
+      success('Card copied', 'Card line copied to clipboard.');
     } catch {
       notifyError('Clipboard unavailable', 'Could not write to clipboard in this browser context.');
     }
+  }
+
+  async function handleCopyValid() {
+    const validCards = results.filter((r) => classifyResult(r).status === 'VALID');
+    if (validCards.length === 0) return;
+    const text = validCards
+      .map((r) => `${formatNumber(r.number)} | ${formatExpiry(r.exp_month, r.exp_year)} | ${r.cvv}`)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      success('Valid cards copied', `${validCards.length} valid cards copied to clipboard.`);
+    } catch {
+      notifyError('Clipboard unavailable', 'Could not write to clipboard in this browser context.');
+    }
+  }
+
+  function handleExportCSV() {
+    if (results.length === 0) return;
+    const csv = resultsToCSV(results);
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `personasentry_validated_${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    success('CSV exported', `${results.length} validation results downloaded.`);
   }
 
   async function processFile(file) {
@@ -155,7 +277,10 @@ export const ValidatorModule = () => {
     const parsed = extension === 'csv' ? parseCsvCards(text) : parseCardLines(text);
 
     if (parsed.length === 0) {
-      notifyError('No valid card rows found', 'Expected format: number | MM/YY | CVV or CSV columns number,exp_month,exp_year,cvv');
+      notifyError(
+        'No valid card rows found',
+        'Expected format: number | MM/YY | CVV or CSV columns number,exp_month,exp_year,cvv'
+      );
       return;
     }
 
@@ -205,56 +330,103 @@ export const ValidatorModule = () => {
   }
 
   async function handleScan() {
-    const cards = parseCardLines(input);
+    const cards = parsedStats.parsedCards;
     if (cards.length === 0) {
-      info('No valid cards found', 'Use format: number | MM/YY | CVV');
+      notifyError('No valid card lines', 'Use format: number | MM/YY | CVV');
       return;
     }
     if (cards.length > MAX_CARDS_PER_SCAN) {
       notifyError('Batch limit exceeded', `Maximum ${MAX_CARDS_PER_SCAN} cards per scan.`);
       return;
     }
+    setStatusFilter('ALL');
     setScanTotal(cards.length);
-    info('Scan Initiated', `Validating ${cards.length} cards...`);
     await validate(cards);
   }
 
+  function handleClear() {
+    const prevInput = input;
+    const prevResults = [...results];
+    const prevTotal = scanTotal;
+    clearResults();
+    setInput('');
+    setScanTotal(0);
+    setStatusFilter('ALL');
+    info('Validator cleared', 'Cleared input and results.', {
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          setInput(prevInput);
+          restoreResults(prevResults);
+          setScanTotal(prevTotal);
+        },
+      },
+    });
+  }
+
+  const progressRatio = scanTotal > 0 ? Math.min(1, results.length / scanTotal) : 0;
+
   return (
-    <div className="space-y-12">
-      <header className="flex justify-between items-end border-b border-surface-container-high pb-4">
+    <div className="space-y-8">
+      <header className="flex flex-wrap justify-between items-end gap-4 border-b border-outline-variant pb-4">
         <div>
-          <h1 className="text-display-lg font-display uppercase tracking-tighter text-white">Card_Validation_Module</h1>
-          <p className="text-label-md font-mono text-gray-500 mt-2 uppercase">Input Card Datasets for Verification Scan</p>
+          <h1 className="text-display-lg font-display uppercase text-foreground">Card Validator</h1>
+          <p className="text-label-md font-mono text-muted uppercase mt-1">
+            Verify Luhn checksum, expiry, CVV, and BIN metadata
+          </p>
         </div>
         {loading && scanTotal > 0 ? (
-          <div className="text-label-md font-mono text-primary bg-surface-container border border-primary/60 px-3 py-1 uppercase">
-            VALIDATED: {results.length} OF {scanTotal}
+          <div className="text-xs font-mono text-primary bg-surface-container border border-primary/60 px-3 py-1.5 uppercase tabular-nums">
+            Validated {results.length} of {scanTotal}
           </div>
-        ) : results.length > 0 && (
-          <div className="text-label-md font-mono text-gray-400 bg-surface-container border border-outline-variant px-3 py-1">
-            RESULTS: {results.length}
-          </div>
+        ) : (
+          results.length > 0 && (
+            <div className="text-xs font-mono text-foreground bg-surface-container border border-outline-variant px-3 py-1.5 uppercase tabular-nums">
+              Results: {results.length}
+            </div>
+          )
         )}
       </header>
 
-      {/* Input Area */}
-      <div className="relative">
+      {error && (
+        <div
+          role="alert"
+          className="border border-tertiary/60 bg-surface-container p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-sm">
+            <ExclamationTriangleIcon className="w-5 h-5 text-tertiary shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <div className="font-mono text-xs uppercase tracking-wider text-tertiary font-bold">
+                Validation error
+              </div>
+              <p className="text-foreground/90 mt-0.5">{error}</p>
+            </div>
+          </div>
+          <Button variant="secondary" size="sm" onClick={handleScan} disabled={loading || parsedStats.parsedCards.length === 0}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      <div className="bg-surface-container clip-punch border border-outline-variant p-6 sm:p-8 space-y-4">
         <div
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={`mb-4 border border-dashed p-3 font-mono text-xs uppercase tracking-wider transition-colors ${
-            isDragOver ? 'border-primary text-primary bg-primary/10' : 'border-outline-variant text-gray-500 bg-surface-container-lowest'
+          className={`border border-dashed p-3.5 font-mono text-xs uppercase tracking-wider transition-colors ${
+            isDragOver
+              ? 'border-primary text-primary bg-primary/10'
+              : 'border-outline-variant text-muted bg-surface-container-lowest'
           }`}
         >
-          <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-            <span>Drop .txt/.csv file here to populate card list</span>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <span>Drop .txt or .csv file here to load card list</span>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="text-left md:text-right text-primary hover:text-secondary transition-colors"
+              className="text-left sm:text-right text-primary hover:text-primary-container underline underline-offset-4 min-h-[36px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
-              Or click to browse
+              Browse files
             </button>
           </div>
           <input
@@ -265,129 +437,234 @@ export const ValidatorModule = () => {
             onChange={handleFileInputChange}
           />
         </div>
-        <textarea
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          className="w-full h-48 bg-surface-container-lowest text-secondary font-mono text-sm p-6 outline-none transition-shadow focus:shadow-glow focus:ring-1 focus:ring-primary border border-outline-variant resize-none"
-          placeholder={"[ENTER_CARD_DATA_STREAM_HERE]\nFORMAT: number | MM/YY | CVV\nEX: 4532 1100 4452 9901 | 12/26 | 993\nEX: 5412 7500 0012 3341 | 10/25 | 112"}
-        />
-        <div className="absolute -bottom-5 left-1/2 -translate-x-1/2 flex justify-center w-full gap-4">
+
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor={textareaId} className="text-xs font-mono uppercase tracking-wider text-muted">
+              Card Stream (number | MM/YY | CVV)
+            </label>
+            <span className="text-xs font-mono tabular-nums text-muted">
+              {parsedStats.parsedCards.length} ready
+              {parsedStats.malformedCount > 0 && (
+                <span className="text-warning ml-2">({parsedStats.malformedCount} skipped)</span>
+              )}
+            </span>
+          </div>
+          <textarea
+            id={textareaId}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            rows={7}
+            className="w-full bg-surface-container-lowest text-foreground font-mono text-sm p-4 border border-outline-variant hover:border-outline-strong focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary resize-y"
+            placeholder={
+              '4532 1100 4452 9901 | 12/28 | 993\n5412 7500 0012 3341 | 10/27 | 112'
+            }
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <Button
             variant="primary"
-            className="text-lg px-12 py-3"
+            size="lg"
             onClick={handleScan}
-            disabled={loading || !input.trim()}
+            disabled={loading || parsedStats.parsedCards.length === 0}
           >
-            {loading ? 'SCANNING...' : 'EXECUTE_SCAN'}
+            {loading ? `Validating (${results.length}/${scanTotal})...` : 'Validate Cards'}
           </Button>
-          {results.length > 0 && (
-            <Button
-              variant="ghost"
-              className="text-sm px-4 py-3"
-              onClick={() => { clearResults(); setInput(''); setScanTotal(0); }}
-            >
-              CLEAR
+          {(input.trim() || results.length > 0) && (
+            <Button variant="ghost" size="md" onClick={handleClear} disabled={loading}>
+              Clear
             </Button>
           )}
         </div>
+
+        {loading && scanTotal > 0 && (
+          <div className="w-full h-1.5 bg-surface-container-lowest overflow-hidden" role="progressbar" aria-valuenow={results.length} aria-valuemin={0} aria-valuemax={scanTotal}>
+            <div
+              className="h-full bg-primary origin-left transition-transform duration-150"
+              style={{ transform: `scaleX(${progressRatio})` }}
+            />
+          </div>
+        )}
       </div>
 
-      {/* Scan Results */}
-      {results.length > 0 && (
-        <div className="pt-8">
-          <h2 className="text-center text-label-md font-mono text-gray-400 tracking-[0.3em] uppercase mb-8">
-            Scan_Results
-          </h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {results.map((result, idx) => {
-              const localValid = result.valid_luhn && result.valid_exp && result.valid_cvv;
-              const externalKnown = result.valid_external === true || result.valid_external === false;
-              const externalValid = result.valid_external === true;
-              const isValid = localValid && externalValid;
-              const status = isValid ? 'VALID' : localValid && !externalKnown ? 'UNKNOWN' : 'INVALID';
-              const brand = (result.brand || 'unknown').toUpperCase();
-              const errors = [];
-              if (!result.valid_luhn) errors.push('LUHN_FAIL');
-              if (!result.valid_exp) errors.push('EXP_INVALID');
-              if (!result.valid_cvv) errors.push('CVV_INVALID');
-              if (result.valid_external === false) errors.push('EXTERNAL_FAIL');
-              if (localValid && !externalKnown) errors.push('EXTERNAL_UNAVAILABLE');
-
-              return (
-                <Card
-                  key={idx}
-                  className={`p-6 relative overflow-hidden border-l-4 ${
-                    isValid ? 'border-l-secondary' : status === 'UNKNOWN' ? 'border-l-primary' : 'border-l-tertiary text-gray-500'
-                  }`}
-                >
-                  <div className="flex justify-between items-start mb-6 w-full">
-                    <span className={`px-2 py-1 text-xs font-mono border ${
-                      isValid ? 'border-secondary text-secondary' : status === 'UNKNOWN' ? 'border-primary text-primary' : 'border-tertiary text-tertiary'
-                    }`}>
-                      STATUS: {status}
-                    </span>
-                    {isValid || status === 'UNKNOWN' ? brandIcon(result.brand) : <ExclamationTriangleIcon className="w-5 h-5 text-tertiary" />}
-                  </div>
-
-                  <div className="space-y-4">
-                    <div className={`font-mono text-base tracking-wider ${status === 'INVALID' ? 'text-gray-500' : 'text-gray-200'}`}>
-                      <div>NUMBER: <span className="text-white">{formatNumber(result.number)}</span></div>
-                      <div>EXP: <span className="text-white">{formatExpiry(result.exp_month, result.exp_year)}</span></div>
-                      <div>CVV: <span className="text-white">{result.cvv}</span></div>
-                    </div>
-
-                    <div className="flex justify-between text-xs font-mono text-gray-400 font-bold uppercase pt-2">
-                      <span>BRAND: {brand}</span>
-                      {errors.length > 0 ? (
-                        <span className="text-tertiary">ERR: {errors.join(', ')}</span>
-                      ) : (
-                        <span className="text-secondary">ALL_CHECKS_PASS</span>
-                      )}
-                    </div>
-
-                    {result.bin && (
-                      <div className="text-[0.65rem] font-mono text-gray-500 uppercase border-t border-surface-container-high pt-4 mt-4 space-y-1">
-                        <div>SCHEME: {result.bin.scheme || '—'}</div>
-                        <div>BIN BRAND: {result.bin.brand || '—'}</div>
-                        <div>BIN TYPE: {result.bin.type || '—'}</div>
-                        <div>COUNTRY: {result.bin.country || '—'}</div>
-                        <div>BANK: {result.bin.bank || '—'}</div>
-                      </div>
-                    )}
-
-                    {!result.bin && (
-                      <div className="flex justify-between text-[0.65rem] font-mono text-gray-600 uppercase border-t border-surface-container-high pt-4 mt-4">
-                        <span>BIN: {result.number.slice(0, 6)}</span>
-                        <span>BRAND: {brand}</span>
-                      </div>
-                    )}
-
-                    <div className="border-t border-surface-container-high pt-4 mt-4 flex justify-between items-center">
-                      <span className="text-[0.65rem] font-mono uppercase text-gray-500">
-                        EXT: {result.external_status || 'n/a'}
-                      </span>
-                      <Button
-                        variant="secondary"
-                        className="text-xs py-1 px-3 border border-outline-variant"
-                        onClick={() => copyCard(result)}
-                      >
-                        COPY_CARD
-                      </Button>
-                    </div>
-
-                    {result.external_issues?.length > 0 && (
-                      <div className="text-[0.65rem] font-mono text-tertiary uppercase">
-                        {result.external_issues.join(' | ')}
-                      </div>
-                    )}
-                  </div>
-                </Card>
-              );
-            })}
+      <section aria-label="Validation results" className="space-y-4">
+        {loading && results.length === 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" aria-busy="true">
+            {[...Array(3)].map((_, i) => (
+              <div key={i} className="h-52 bg-surface-container border border-outline-variant animate-pulse" />
+            ))}
           </div>
-        </div>
-      )}
+        ) : results.length === 0 ? (
+          <div className="border border-dashed border-outline-variant bg-surface-container-lowest p-8 text-center space-y-2">
+            <p className="text-sm font-mono text-foreground">No validation results yet.</p>
+            <p className="text-xs text-muted">
+              Paste card lines formatted as <span className="font-mono text-foreground">number | MM/YY | CVV</span> or drop a CSV/TXT file above.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter validation results">
+                {[
+                  { key: 'ALL', label: 'All' },
+                  { key: 'VALID', label: 'Valid' },
+                  { key: 'UNKNOWN', label: 'Unknown' },
+                  { key: 'INVALID', label: 'Invalid' },
+                ].map((tab) => {
+                  const active = statusFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setStatusFilter(tab.key)}
+                      className={`min-h-[36px] px-3 py-1.5 text-xs font-mono uppercase tracking-wider border tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                        active
+                          ? 'border-primary bg-surface-container-high text-primary'
+                          : 'border-outline-variant bg-surface-container-lowest text-muted hover:text-foreground'
+                      }`}
+                    >
+                      {tab.label} ({countsByStatus[tab.key]})
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {countsByStatus.VALID > 0 && (
+                  <Button variant="secondary" size="sm" onClick={handleCopyValid}>
+                    Copy Valid ({countsByStatus.VALID})
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={handleExportCSV}>
+                  Export CSV
+                </Button>
+              </div>
+            </div>
+
+            {visibleResults.length === 0 ? (
+              <div className="border border-dashed border-outline-variant bg-surface-container-lowest p-8 text-center space-y-3">
+                <p className="text-sm font-mono text-foreground">No cards match the {statusFilter} filter.</p>
+                <Button variant="secondary" size="sm" onClick={() => setStatusFilter('ALL')}>
+                  Show All
+                </Button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {visibleResults.map((result, idx) => {
+                  const { status, errors } = classifyResult(result);
+                  const isValid = status === 'VALID';
+                  const brand = (result.brand || 'unknown').toUpperCase();
+
+                  const borderAccent = isValid
+                    ? 'border-l-secondary'
+                    : status === 'UNKNOWN'
+                      ? 'border-l-primary'
+                      : 'border-l-tertiary';
+
+                  const badgeStyle = isValid
+                    ? 'border-secondary text-secondary'
+                    : status === 'UNKNOWN'
+                      ? 'border-primary text-primary'
+                      : 'border-tertiary text-tertiary';
+
+                  return (
+                    <Card key={`${result.number}-${idx}`} className={`p-5 border-l-4 ${borderAccent}`}>
+                      <div className="flex justify-between items-center mb-4">
+                        <span className={`px-2 py-0.5 text-xs font-mono border ${badgeStyle}`}>
+                          {status}
+                        </span>
+                        {isValid || status === 'UNKNOWN' ? (
+                          brandIcon(result.brand)
+                        ) : (
+                          <ExclamationTriangleIcon className="w-5 h-5 text-tertiary" aria-hidden="true" />
+                        )}
+                      </div>
+
+                      <div className="space-y-3">
+                        <div className="font-mono text-sm tabular-nums space-y-1">
+                          <div className="text-foreground font-semibold">{formatNumber(result.number)}</div>
+                          <div className="text-xs text-muted">
+                            EXP <span className="text-foreground">{formatExpiry(result.exp_month, result.exp_year)}</span> &middot; CVV{' '}
+                            <span className="text-foreground">{result.cvv}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap justify-between gap-2 text-xs font-mono uppercase pt-2 border-t border-outline-variant">
+                          <span className="text-muted">{brand}</span>
+                          {errors.length > 0 ? (
+                            <span className="text-tertiary">{errors.join(', ')}</span>
+                          ) : (
+                            <span className="text-secondary">Checks pass</span>
+                          )}
+                        </div>
+
+                        {result.bin ? (
+                          <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs font-mono text-muted border-t border-outline-variant pt-3">
+                            <div>
+                              <dt className="inline text-muted/70">SCHEME: </dt>
+                              <dd className="inline text-foreground uppercase">{result.bin.scheme || '—'}</dd>
+                            </div>
+                            <div>
+                              <dt className="inline text-muted/70">TYPE: </dt>
+                              <dd className="inline text-foreground uppercase">{result.bin.type || '—'}</dd>
+                            </div>
+                            <div className="col-span-2 truncate">
+                              <dt className="inline text-muted/70">COUNTRY: </dt>
+                              <dd className="inline text-foreground">{result.bin.country || '—'}</dd>
+                            </div>
+                            <div className="col-span-2 truncate">
+                              <dt className="inline text-muted/70">BANK: </dt>
+                              <dd className="inline text-foreground">{result.bin.bank || '—'}</dd>
+                            </div>
+                          </dl>
+                        ) : (
+                          <div className="flex justify-between text-xs font-mono text-muted border-t border-outline-variant pt-3 tabular-nums">
+                            <span>BIN: {result.number.slice(0, 6)}</span>
+                            <span>{brand}</span>
+                          </div>
+                        )}
+
+                        {result.external_issues?.length > 0 && (
+                          <div className="text-xs font-mono text-tertiary">
+                            {result.external_issues.join(' | ')}
+                          </div>
+                        )}
+
+                        <div className="border-t border-outline-variant pt-3 flex justify-between items-center gap-2">
+                          <span className="text-xs font-mono uppercase text-muted truncate">
+                            EXT: {result.external_status || 'n/a'}
+                          </span>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => copyCard(result, idx)}
+                            aria-label={`Copy card ending in ${result.number.slice(-4)}`}
+                          >
+                            {copiedIdx === idx ? (
+                              <>
+                                <CheckIcon className="w-3.5 h-3.5 text-secondary" aria-hidden="true" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <ClipboardDocumentIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

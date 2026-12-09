@@ -124,5 +124,9 @@ export function useValidate() {
     setError(null);
   }
 
-  return { results, loading, error, validate, clearResults };
+  function restoreResults(previousResults) {
+    setResults(previousResults);
+  }
+
+  return { results, loading, error, validate, clearResults, restoreResults };
 }
