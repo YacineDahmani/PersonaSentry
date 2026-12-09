@@ -8,25 +8,32 @@ import { ToastProvider } from './components/ui/RetroToast';
 
 function App() {
   const [activeTab, setActiveTab] = useState('GENERATOR');
+  const [validatorSeed, setValidatorSeed] = useState(null);
+
+  function handleSendToValidator(formattedLines) {
+    setValidatorSeed({ id: Date.now(), text: formattedLines });
+    setActiveTab('VALIDATOR');
+  }
 
   return (
-    <div className="min-h-screen flex flex-col pt-0 group/app">
-      <div className="retro-bg" aria-hidden="true">
-        <div className="stars"></div>
-        <div className="grid-floor"></div>
-        <div className="grid-ceiling" style={{ animationName: 'bg-scroll-ceiling' }}></div>
-        <div className="cyber-glow"></div>
-      </div>
-
+    <div className="min-h-screen flex flex-col bg-surface industrial-canvas">
       <TopNav activeTab={activeTab} setActiveTab={setActiveTab} />
-      
-      <main className="flex-1 overflow-auto p-8 lg:p-12 z-10 relative">
+
+      <main className="flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
         <ToastProvider>
-          <div className="max-w-7xl mx-auto animate-scan-in app-power-on">
-            {activeTab === 'VALIDATOR' && <ValidatorModule />}
-            {activeTab === 'GENERATOR' && <GeneratorModule />}
-            {activeTab === 'FAKE_ADDRESS' && <FakeAddressModule />}
-            {activeTab === 'ABOUT' && <About />}
+          <div className="max-w-6xl mx-auto">
+            <section className={activeTab === 'GENERATOR' ? 'block' : 'hidden'} aria-hidden={activeTab !== 'GENERATOR'}>
+              <GeneratorModule onSendToValidator={handleSendToValidator} />
+            </section>
+            <section className={activeTab === 'VALIDATOR' ? 'block' : 'hidden'} aria-hidden={activeTab !== 'VALIDATOR'}>
+              <ValidatorModule incomingSeed={validatorSeed} />
+            </section>
+            <section className={activeTab === 'FAKE_ADDRESS' ? 'block' : 'hidden'} aria-hidden={activeTab !== 'FAKE_ADDRESS'}>
+              <FakeAddressModule />
+            </section>
+            <section className={activeTab === 'ABOUT' ? 'block' : 'hidden'} aria-hidden={activeTab !== 'ABOUT'}>
+              <About />
+            </section>
           </div>
         </ToastProvider>
       </main>

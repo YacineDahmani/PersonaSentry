@@ -1,43 +1,46 @@
 import React from 'react';
 
-export const TopNav = ({ activeTab, setActiveTab }) => {
-  const tabs = [
-    { key: 'GENERATOR', label: 'Card Forge' },
-    { key: 'VALIDATOR', label: 'Card Verify' },
-    { key: 'FAKE_ADDRESS', label: 'Identity Lab' },
-    { key: 'ABOUT', label: 'About' },
-  ];
+const NAV_TABS = [
+  { key: 'GENERATOR', label: 'Card Generator' },
+  { key: 'VALIDATOR', label: 'Card Validator' },
+  { key: 'FAKE_ADDRESS', label: 'Identity Generator' },
+  { key: 'ABOUT', label: 'About' },
+];
 
+export const TopNav = ({ activeTab, setActiveTab }) => {
   return (
-    <nav className="border-b border-surface-container-high bg-surface/80 backdrop-blur-md flex items-center justify-between px-6 py-4 relative z-10 w-full transition-all duration-300">
-      <div className="flex items-center gap-8 lg:gap-12">
-        {/* Branding */}
-        <div className="flex flex-col leading-none cursor-default select-none">
-          <div className="text-primary font-display text-xl tracking-tighter shadow-glow-primary glitch-text hover:scale-105 transition-transform duration-300 origin-left">
-              PERSONA_SENTRY
-          </div>
-          <span className="text-[0.65rem] font-mono uppercase tracking-[0.2em] text-gray-500 mt-1">
-            Identity Testing Console
+    <header className="border-b border-outline-variant bg-surface-container sticky top-0 z-30 w-full">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 py-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col leading-none select-none">
+          <span className="text-primary font-display text-lg font-bold tracking-tight">
+            PERSONA_SENTRY
+          </span>
+          <span className="text-xs font-mono uppercase tracking-widest text-muted mt-1">
+            QA Payment &amp; Identity Console
           </span>
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="flex gap-5 lg:gap-8">
-          {tabs.map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              className={`font-mono text-sm tracking-widest uppercase transition-all duration-300 pb-1 border-b-2 hover:-translate-y-[1px] ${
-                activeTab === tab.key 
-                  ? 'text-primary border-primary shadow-glow-primary drop-shadow-[0_0_8px_rgba(0,255,194,0.8)]' 
-                  : 'text-gray-500 border-transparent hover:text-gray-300 hover:border-gray-500'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <nav aria-label="Primary navigation" className="flex flex-wrap gap-1.5 sm:gap-2">
+          {NAV_TABS.map((tab) => {
+            const isActive = activeTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`min-h-[44px] px-3.5 py-2 font-mono text-xs sm:text-sm uppercase tracking-wider border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-container ${
+                  isActive
+                    ? 'bg-surface-container-high text-primary border-primary'
+                    : 'bg-transparent text-muted border-transparent hover:text-foreground hover:border-outline-variant'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
       </div>
-    </nav>
+    </header>
   );
 };
