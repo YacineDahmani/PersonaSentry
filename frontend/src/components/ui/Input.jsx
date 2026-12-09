@@ -1,31 +1,49 @@
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useId } from 'react';
+import { ExclamationCircleIcon } from '@heroicons/react/24/outline';
 
-export const Input = forwardRef(({ label, className = '', containerClassName = '', error, ...props }, ref) => {
-  return (
-    <div className={`flex flex-col gap-2 group/input ${containerClassName}`}>
-      {label && (
-        <label className="text-gray-400 uppercase tracking-widest text-xs font-mono group-focus-within/input:text-primary transition-colors">
-          {label}
-        </label>
-      )}
-      <div className="relative">
+export const Input = forwardRef(
+  ({ label, hint, className = '', containerClassName = '', error, id, ...props }, ref) => {
+    const generatedId = useId();
+    const inputId = id || generatedId;
+    const errorId = `${inputId}-error`;
+    const hintId = `${inputId}-hint`;
+
+    const describedBy = [error ? errorId : null, hint ? hintId : null].filter(Boolean).join(' ') || undefined;
+
+    return (
+      <div className={`flex flex-col gap-1.5 ${containerClassName}`}>
+        {label && (
+          <label
+            htmlFor={inputId}
+            className="text-muted uppercase tracking-wider text-xs font-mono"
+          >
+            {label}
+          </label>
+        )}
         <input
+          id={inputId}
           ref={ref}
-          className={`w-full bg-surface-container-lowest text-primary font-mono text-sm p-3 outline-none transition-all duration-300 focus:shadow-[0_0_15px_rgba(0,255,194,0.3)] focus:bg-surface-container-low focus:ring-1 focus:ring-primary placeholder:text-gray-700 ${
-            error ? 'border-b-2 border-tertiary focus:shadow-[0_0_15px_rgba(255,107,107,0.3)] focus:ring-tertiary' : ''
+          aria-invalid={error ? 'true' : undefined}
+          aria-describedby={describedBy}
+          className={`w-full bg-surface-container-lowest text-foreground font-mono text-sm px-3.5 py-2.5 min-h-[44px] border transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary placeholder:text-muted/60 ${
+            error ? 'border-tertiary focus:ring-tertiary focus:border-tertiary' : 'border-outline-variant hover:border-outline-strong'
           } ${className}`}
           {...props}
         />
-        {/* Perforation effect on left edge */}
-        <div className="absolute left-0 top-0 bottom-0 w-2 flex flex-col justify-evenly pl-[2px] pointer-events-none opacity-40 group-focus-within/input:opacity-80 transition-opacity">
-          {[...Array(5)].map((_, i) => (
-            <div key={i} className={`w-1 h-1 rounded-full transition-colors ${error ? 'bg-tertiary' : 'bg-primary'}`} />
-          ))}
-        </div>
+        {hint && !error && (
+          <span id={hintId} className="text-muted font-mono text-xs">
+            {hint}
+          </span>
+        )}
+        {error && (
+          <span id={errorId} className="flex items-center gap-1.5 text-tertiary font-mono text-xs">
+            <ExclamationCircleIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </span>
+        )}
       </div>
-      {error && <span className="text-tertiary font-mono text-xs animate-scan-in">{error}</span>}
-    </div>
-  );
-});
+    );
+  }
+);
 
 Input.displayName = 'Input';
